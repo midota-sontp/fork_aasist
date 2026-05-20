@@ -125,12 +125,49 @@ def main(args: argparse.Namespace) -> None:
     optim_config["steps_per_epoch"] = len(trn_loader)
     optimizer, scheduler = create_optimizer(model.parameters(), optim_config)
     optimizer_swa = SWA(optimizer)
+    checkpoint_path = model_save_path / "last_checkpoint.pth"
 
     best_dev_eer = 1.
     best_eval_eer = 100.
     best_dev_tdcf = 0.05
     best_eval_tdcf = 1.
     n_swa_update = 0  # number of snapshots of model to use in SWA
+    start_epoch = 0
+
+    if args.resume_checkpoint:
+        resume_path = Path(args.resume_checkpoint)
+        if not resume_path.exists():
+            raise FileNotFoundError(
+                "Resume checkpoint not found: {}".format(resume_path)
+            )
+        checkpoint_state = torch.load(resume_path, map_location=device)
+        model.load_state_dict(checkpoint_state["model_state_dict"])
+        optimizer.load_state_dict(checkpoint_state["optimizer_state_dict"])
+        if scheduler is not None and checkpoint_state.get("scheduler_state_dict") is not None:
+            scheduler.load_state_dict(checkpoint_state["scheduler_state_dict"])
+        swa_state = checkpoint_state.get("swa_state_dict")
+        if swa_state is not None and hasattr(optimizer_swa, "load_state_dict"):
+            optimizer_swa.load_state_dict(swa_state)
+
+        start_epoch = int(checkpoint_state["epoch"]) + 1
+        best_dev_eer = float(checkpoint_state.get("best_dev_eer", best_dev_eer))
+        best_eval_eer = float(checkpoint_state.get("best_eval_eer", best_eval_eer))
+        best_dev_tdcf = float(checkpoint_state.get("best_dev_tdcf", best_dev_tdcf))
+        best_eval_tdcf = float(checkpoint_state.get("best_eval_tdcf", best_eval_tdcf))
+        n_swa_update = int(checkpoint_state.get("n_swa_update", n_swa_update))
+        print(
+            "Resumed from {} at epoch {:03d}".format(
+                resume_path, start_epoch)
+        )
+
+    if start_epoch >= config["num_epochs"]:
+        print(
+            "Checkpoint epoch ({}) already reached num_epochs ({}). Nothing to train.".format(
+                start_epoch, config["num_epochs"]
+            )
+        )
+        return
+
     f_log = open(model_tag / "metric_log.txt", "a")
     f_log.write("=" * 5 + "\n")
 
@@ -139,7 +176,7 @@ def main(args: argparse.Namespace) -> None:
     os.makedirs(metric_path, exist_ok=True)
 
     # Training
-    for epoch in range(config["num_epochs"]):
+    for epoch in range(start_epoch, config["num_epochs"]):
         print("Start training epoch{:03d}".format(epoch))
         running_loss = train_epoch(trn_loader, model, optimizer, device,
                                    scheduler, config)
@@ -194,6 +231,20 @@ def main(args: argparse.Namespace) -> None:
         writer.add_scalar("best_dev_eer", best_dev_eer, epoch)
         writer.add_scalar("best_dev_tdcf", best_dev_tdcf, epoch)
 
+        save_training_checkpoint(
+            checkpoint_path=checkpoint_path,
+            epoch=epoch,
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            optimizer_swa=optimizer_swa,
+            best_dev_eer=best_dev_eer,
+            best_eval_eer=best_eval_eer,
+            best_dev_tdcf=best_dev_tdcf,
+            best_eval_tdcf=best_eval_tdcf,
+            n_swa_update=n_swa_update,
+        )
+
     print("Start final evaluation")
     epoch += 1
     if n_swa_update > 0:
@@ -232,6 +283,34 @@ def get_model(model_config: Dict, device: torch.device):
     print("no. model params:{}".format(nb_params))
 
     return model
+
+
+def save_training_checkpoint(
+    checkpoint_path: Path,
+    epoch: int,
+    model,
+    optimizer,
+    scheduler,
+    optimizer_swa,
+    best_dev_eer: float,
+    best_eval_eer: float,
+    best_dev_tdcf: float,
+    best_eval_tdcf: float,
+    n_swa_update: int,
+) -> None:
+    checkpoint_state = {
+        "epoch": epoch,
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": None if scheduler is None else scheduler.state_dict(),
+        "swa_state_dict": optimizer_swa.state_dict() if hasattr(optimizer_swa, "state_dict") else None,
+        "best_dev_eer": best_dev_eer,
+        "best_eval_eer": best_eval_eer,
+        "best_dev_tdcf": best_dev_tdcf,
+        "best_eval_tdcf": best_eval_tdcf,
+        "n_swa_update": n_swa_update,
+    }
+    torch.save(checkpoint_state, checkpoint_path)
 
 
 def get_loader(
@@ -433,4 +512,10 @@ if __name__ == "__main__":
                         type=str,
                         default=None,
                         help="directory to the model weight file (can be also given in the config file)")
+    parser.add_argument(
+        "--resume_checkpoint",
+        type=str,
+        default=None,
+        help="path to a saved training checkpoint to resume from",
+    )
     main(parser.parse_args())
