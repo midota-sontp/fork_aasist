@@ -89,12 +89,9 @@ def main(args: argparse.Namespace) -> None:
     # define model architecture
     model = get_model(model_config, device)
 
-    # define dataloaders
-    trn_loader, dev_loader, eval_loader = get_loader(
-        database_path, args.seed, config)
-
     # evaluates pretrained model and exit script
     if args.eval:
+        eval_loader = get_eval_loader(database_path, config)
         model.load_state_dict(
             torch.load(config["model_path"], map_location=device))
         print("Model loaded : {}".format(config["model_path"]))
@@ -112,6 +109,10 @@ def main(args: argparse.Namespace) -> None:
             asv_score_file=database_path / config["asv_score_path"],
             output_file=model_tag/"loaded_model_t-DCF_EER.txt")
         sys.exit(0)
+
+    # define dataloaders for training path
+    trn_loader, dev_loader, eval_loader = get_loader(
+        database_path, args.seed, config)
 
     if SummaryWriter is None:
         raise ImportError(
@@ -338,6 +339,13 @@ def get_loader(
         "ASVspoof2019_{}_cm_protocols/{}.cm.eval.trl.txt".format(
             track, prefix_2019))
 
+    if not trn_list_path.exists():
+        raise FileNotFoundError(
+            "Training protocol file not found: {}. Check `database_path` in config and make sure full LA train/dev/eval folders are available.".format(
+                trn_list_path
+            )
+        )
+
     d_label_trn, file_train = genSpoof_list(dir_meta=trn_list_path,
                                             is_train=True,
                                             is_eval=False)
@@ -384,6 +392,42 @@ def get_loader(
                              num_workers=num_workers)
 
     return trn_loader, dev_loader, eval_loader
+
+
+def get_eval_loader(
+        database_path: Path,
+        config: dict) -> DataLoader:
+    """Make PyTorch DataLoader for evaluation only."""
+    num_workers = int(config.get("num_workers", 0))
+    use_pin_memory = torch.cuda.is_available()
+    track = config["track"]
+    prefix_2019 = "ASVspoof2019.{}".format(track)
+
+    eval_database_path = database_path / "ASVspoof2019_{}_eval/".format(track)
+    eval_trial_path = (
+        database_path /
+        "ASVspoof2019_{}_cm_protocols/{}.cm.eval.trl.txt".format(
+            track, prefix_2019))
+
+    if not eval_trial_path.exists():
+        raise FileNotFoundError(
+            "Evaluation protocol file not found: {}. Check `database_path` in config.".format(
+                eval_trial_path
+            )
+        )
+
+    file_eval = genSpoof_list(dir_meta=eval_trial_path,
+                              is_train=False,
+                              is_eval=True)
+    eval_set = Dataset_ASVspoof2019_devNeval(list_IDs=file_eval,
+                                             base_dir=eval_database_path)
+    eval_loader = DataLoader(eval_set,
+                             batch_size=config["batch_size"],
+                             shuffle=False,
+                             drop_last=False,
+                             pin_memory=use_pin_memory,
+                             num_workers=num_workers)
+    return eval_loader
 
 
 def produce_evaluation_file(
