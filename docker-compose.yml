@@ -1,0 +1,17 @@
+services:
+  aasist:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    environment:
+      KAGGLEHUB_CACHE: /workspace/.cache/kagglehub
+    volumes:
+      - ./:/workspace
+      - ./.cache:/workspace/.cache
+      - /Users/mac02/Downloads/archive/LA/LA:/workspace/LA:ro
+      - /Users/mac02/Downloads/archive/PA/PA:/workspace/PA:ro
+    command: bash
+    tty: true
+    stdin_open: true

@@ -19,8 +19,12 @@ from typing import Dict, List, Union
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
 from torchcontrib.optim import SWA
+
+try:
+    from torch.utils.tensorboard import SummaryWriter
+except ImportError:
+    SummaryWriter = None
 
 from data_utils import (Dataset_ASVspoof2019_train,
                         Dataset_ASVspoof2019_devNeval, genSpoof_list)
@@ -73,15 +77,14 @@ def main(args: argparse.Namespace) -> None:
     model_tag = output_dir / model_tag
     model_save_path = model_tag / "weights"
     eval_score_path = model_tag / config["eval_output"]
-    writer = SummaryWriter(model_tag)
     os.makedirs(model_save_path, exist_ok=True)
     copy(args.config, model_tag / "config.conf")
 
     # set device
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print("Device: {}".format(device))
-    if device == "cpu":
-        raise ValueError("GPU not detected!")
+    if device == "cpu" and not args.allow_cpu:
+        raise ValueError("GPU not detected! Use --allow_cpu to run on CPU.")
 
     # define model architecture
     model = get_model(model_config, device)
@@ -97,7 +100,8 @@ def main(args: argparse.Namespace) -> None:
         print("Model loaded : {}".format(config["model_path"]))
         print("Start evaluation...")
         produce_evaluation_file(eval_loader, model, device,
-                                eval_score_path, eval_trial_path)
+                                eval_score_path, eval_trial_path,
+                                progress_label="Eval")
         calculate_tDCF_EER(cm_scores_file=eval_score_path,
                            asv_score_file=database_path /
                            config["asv_score_path"],
@@ -108,6 +112,14 @@ def main(args: argparse.Namespace) -> None:
             asv_score_file=database_path / config["asv_score_path"],
             output_file=model_tag/"loaded_model_t-DCF_EER.txt")
         sys.exit(0)
+
+    if SummaryWriter is None:
+        raise ImportError(
+            "tensorboard is required for training. Install it with `pip install 'tensorboard<2.12'` "
+            "or rebuild the image after updating requirements.txt."
+        )
+
+    writer = SummaryWriter(model_tag)
 
     # get optimizer and scheduler
     optim_config["steps_per_epoch"] = len(trn_loader)
@@ -132,7 +144,8 @@ def main(args: argparse.Namespace) -> None:
         running_loss = train_epoch(trn_loader, model, optimizer, device,
                                    scheduler, config)
         produce_evaluation_file(dev_loader, model, device,
-                                metric_path/"dev_score.txt", dev_trial_path)
+                                metric_path/"dev_score.txt", dev_trial_path,
+                                progress_label="Dev eval")
         dev_eer, dev_tdcf = calculate_tDCF_EER(
             cm_scores_file=metric_path/"dev_score.txt",
             asv_score_file=database_path/config["asv_score_path"],
@@ -154,7 +167,8 @@ def main(args: argparse.Namespace) -> None:
             # do evaluation whenever best model is renewed
             if str_to_bool(config["eval_all_best"]):
                 produce_evaluation_file(eval_loader, model, device,
-                                        eval_score_path, eval_trial_path)
+                                        eval_score_path, eval_trial_path,
+                                        progress_label="Eval")
                 eval_eer, eval_tdcf = calculate_tDCF_EER(
                     cm_scores_file=eval_score_path,
                     asv_score_file=database_path / config["asv_score_path"],
@@ -186,7 +200,7 @@ def main(args: argparse.Namespace) -> None:
         optimizer_swa.swap_swa_sgd()
         optimizer_swa.bn_update(trn_loader, model, device=device)
     produce_evaluation_file(eval_loader, model, device, eval_score_path,
-                            eval_trial_path)
+                            eval_trial_path, progress_label="Final eval")
     eval_eer, eval_tdcf = calculate_tDCF_EER(cm_scores_file=eval_score_path,
                                              asv_score_file=database_path /
                                              config["asv_score_path"],
@@ -225,6 +239,8 @@ def get_loader(
         seed: int,
         config: dict) -> List[torch.utils.data.DataLoader]:
     """Make PyTorch DataLoaders for train / developement / evaluation"""
+    num_workers = int(config.get("num_workers", 0))
+    use_pin_memory = torch.cuda.is_available()
     track = config["track"]
     prefix_2019 = "ASVspoof2019.{}".format(track)
 
@@ -257,7 +273,8 @@ def get_loader(
                             batch_size=config["batch_size"],
                             shuffle=True,
                             drop_last=True,
-                            pin_memory=True,
+                            pin_memory=use_pin_memory,
+                            num_workers=num_workers,
                             worker_init_fn=seed_worker,
                             generator=gen)
 
@@ -272,7 +289,8 @@ def get_loader(
                             batch_size=config["batch_size"],
                             shuffle=False,
                             drop_last=False,
-                            pin_memory=True)
+                            pin_memory=use_pin_memory,
+                            num_workers=num_workers)
 
     file_eval = genSpoof_list(dir_meta=eval_trial_path,
                               is_train=False,
@@ -283,7 +301,8 @@ def get_loader(
                              batch_size=config["batch_size"],
                              shuffle=False,
                              drop_last=False,
-                             pin_memory=True)
+                             pin_memory=use_pin_memory,
+                             num_workers=num_workers)
 
     return trn_loader, dev_loader, eval_loader
 
@@ -293,14 +312,16 @@ def produce_evaluation_file(
     model,
     device: torch.device,
     save_path: str,
-    trial_path: str) -> None:
+    trial_path: str,
+    progress_label: str = "Evaluation") -> None:
     """Perform evaluation and save the score to a file"""
     model.eval()
     with open(trial_path, "r") as f_trl:
         trial_lines = f_trl.readlines()
     fname_list = []
     score_list = []
-    for batch_x, utt_id in data_loader:
+    total_batches = len(data_loader)
+    for batch_idx, (batch_x, utt_id) in enumerate(data_loader, start=1):
         batch_x = batch_x.to(device)
         with torch.no_grad():
             _, batch_out = model(batch_x)
@@ -308,6 +329,15 @@ def produce_evaluation_file(
         # add outputs
         fname_list.extend(utt_id)
         score_list.extend(batch_score.tolist())
+        progress_pct = 100.0 * batch_idx / total_batches
+        print(
+            "\r{} progress: {:6.2f}% ({}/{})".format(
+                progress_label, progress_pct, batch_idx, total_batches),
+            end="",
+            flush=True,
+        )
+
+    print()
 
     assert len(trial_lines) == len(fname_list) == len(score_list)
     with open(save_path, "w") as fh:
@@ -330,11 +360,12 @@ def train_epoch(
     num_total = 0.0
     ii = 0
     model.train()
+    total_batches = len(trn_loader)
 
     # set objective (Loss) functions
     weight = torch.FloatTensor([0.1, 0.9]).to(device)
     criterion = nn.CrossEntropyLoss(weight=weight)
-    for batch_x, batch_y in trn_loader:
+    for batch_idx, (batch_x, batch_y) in enumerate(trn_loader, start=1):
         batch_size = batch_x.size(0)
         num_total += batch_size
         ii += 1
@@ -354,6 +385,15 @@ def train_epoch(
         else:
             raise ValueError("scheduler error, got:{}".format(scheduler))
 
+        progress_pct = 100.0 * batch_idx / total_batches
+        print(
+            "\rTrain progress: {:6.2f}% ({}/{})".format(
+                progress_pct, batch_idx, total_batches),
+            end="",
+            flush=True,
+        )
+
+    print()
     running_loss /= num_total
     return running_loss
 
@@ -384,6 +424,11 @@ if __name__ == "__main__":
                         type=str,
                         default=None,
                         help="comment to describe the saved model")
+    parser.add_argument(
+        "--allow_cpu",
+        action="store_true",
+        help="allow running on CPU when GPU is not available",
+    )
     parser.add_argument("--eval_model_weights",
                         type=str,
                         default=None,

@@ -14,6 +14,35 @@ pip install -r requirements.txt
     - About 16GB is required to train AASIST using a batch size of 24
   - gpu-driver: 418.67
 
+### Run with Docker
+
+Build image:
+```
+docker compose build
+```
+
+Open shell in container:
+```
+docker compose run --rm aasist
+```
+
+Inside the container, prepare dataset:
+```
+python download_dataset.py
+```
+
+Run evaluation on CPU (works on machines without CUDA):
+```
+python main.py --eval --allow_cpu --config ./config/AASIST.conf
+```
+
+Run training on CPU:
+```
+python main.py --allow_cpu --config ./config/AASIST.conf
+```
+
+If you have NVIDIA GPU runtime configured for Docker, you can run without `--allow_cpu`.
+
 ### Data preparation
 We train/validate/evaluate AASIST using the ASVspoof 2019 logical access dataset [4].
 ```
