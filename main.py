@@ -34,6 +34,14 @@ from utils import create_optimizer, seed_worker, set_seed, str_to_bool
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 
+def load_torch_checkpoint(checkpoint_path: Path, device: str):
+    """Load a trusted PyTorch checkpoint across PyTorch versions."""
+    try:
+        return torch.load(checkpoint_path, map_location=device, weights_only=False)
+    except TypeError:
+        return torch.load(checkpoint_path, map_location=device)
+
+
 def main(args: argparse.Namespace) -> None:
     """
     Main function.
@@ -93,7 +101,7 @@ def main(args: argparse.Namespace) -> None:
     if args.eval:
         eval_loader = get_eval_loader(database_path, config)
         model.load_state_dict(
-            torch.load(config["model_path"], map_location=device))
+            load_torch_checkpoint(Path(config["model_path"]), device))
         print("Model loaded : {}".format(config["model_path"]))
         print("Start evaluation...")
         produce_evaluation_file(eval_loader, model, device,
@@ -141,7 +149,7 @@ def main(args: argparse.Namespace) -> None:
             raise FileNotFoundError(
                 "Resume checkpoint not found: {}".format(resume_path)
             )
-        checkpoint_state = torch.load(resume_path, map_location=device)
+        checkpoint_state = load_torch_checkpoint(resume_path, device)
         model.load_state_dict(checkpoint_state["model_state_dict"])
         optimizer.load_state_dict(checkpoint_state["optimizer_state_dict"])
         if scheduler is not None and checkpoint_state.get("scheduler_state_dict") is not None:
