@@ -154,16 +154,23 @@ def main(args: argparse.Namespace) -> None:
         optimizer.load_state_dict(checkpoint_state["optimizer_state_dict"])
         if scheduler is not None and checkpoint_state.get("scheduler_state_dict") is not None:
             scheduler.load_state_dict(checkpoint_state["scheduler_state_dict"])
+        n_swa_update = int(checkpoint_state.get("n_swa_update", n_swa_update))
         swa_state = checkpoint_state.get("swa_state_dict")
         if swa_state is not None and hasattr(optimizer_swa, "load_state_dict"):
-            optimizer_swa.load_state_dict(swa_state)
+            try:
+                optimizer_swa.load_state_dict(swa_state)
+            except (AttributeError, KeyError, ValueError) as err:
+                print(
+                    "Warning: could not restore SWA state from checkpoint: {}. "
+                    "Continuing without SWA resume.".format(err)
+                )
+                n_swa_update = 0
 
         start_epoch = int(checkpoint_state["epoch"]) + 1
         best_dev_eer = float(checkpoint_state.get("best_dev_eer", best_dev_eer))
         best_eval_eer = float(checkpoint_state.get("best_eval_eer", best_eval_eer))
         best_dev_tdcf = float(checkpoint_state.get("best_dev_tdcf", best_dev_tdcf))
         best_eval_tdcf = float(checkpoint_state.get("best_eval_tdcf", best_eval_tdcf))
-        n_swa_update = int(checkpoint_state.get("n_swa_update", n_swa_update))
         print(
             "Resumed from {} at epoch {:03d}".format(
                 resume_path, start_epoch)
